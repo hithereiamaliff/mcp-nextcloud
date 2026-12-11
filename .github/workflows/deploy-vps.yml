@@ -18,8 +18,14 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT }}
           script: |
+            set -e
             cd /opt/mcp-servers/nextcloud
             git pull origin master
-            docker compose down
-            docker compose up -d --build
+            # Build the new image while the current container keeps serving requests.
+            # If the build fails, the deploy stops here and the old container stays up.
+            docker compose build
+            # Swap in the new image. Compose replaces the container only if its image or
+            # config changed, so the server is down only while the old container stops and
+            # the new one starts. --wait fails the deploy if the new container is not healthy.
+            docker compose up -d --wait
             echo "Deployment completed at $(date)"
