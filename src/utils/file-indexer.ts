@@ -1,5 +1,6 @@
 import { WebDAVClient } from '../client/webdav.js';
 import { getClient } from './client-manager.js';
+import { filePathFromHref, normalizeFilePath } from './dav-path.js';
 import {
   FileMetadata,
   FileIndex,
@@ -25,6 +26,8 @@ export class FileIndexer {
    * Recursively index files from a starting path with timeout and size limits
    */
   async indexDirectory(basePath: string = '/', maxDepth?: number, timeoutMs: number = 30000): Promise<FileIndex> {
+    // Same form as the entry paths ("/Documents"), so the listed directory itself is recognized.
+    basePath = normalizeFilePath(basePath, 'basePath');
     const cacheKey = this.getCacheKey(basePath);
     const cached = this.indexCache.get(cacheKey);
     
@@ -120,6 +123,8 @@ export class FileIndexer {
    * Get cached index or create new one with smart path handling
    */
   async getIndex(basePath: string = '/', quickMode: boolean = false): Promise<FileIndex> {
+    basePath = normalizeFilePath(basePath, 'basePath');
+
     // For root path searches, limit depth and use quick mode
     if (basePath === '/' && quickMode) {
       console.log('Using quick mode for root path search');
@@ -299,7 +304,8 @@ export class FileIndexer {
         const propsMatch = propsRegex.exec(responseContent);
         
         if (hrefMatch && propsMatch) {
-          const href = decodeURIComponent(hrefMatch[1]);
+          // Still percent-encoded: createFileMetadata decodes it one name at a time.
+          const href = hrefMatch[1].trim();
           const propsContent = propsMatch[1];
           
           // Extract properties
@@ -329,22 +335,24 @@ export class FileIndexer {
    */
   private createFileMetadata(item: any, basePath: string, depth: number): FileMetadata | null {
     try {
-      // Extract path from href or use provided path
-      let path = item.href || item.path || '';
-      
-      // Clean up path
-      if (path.startsWith('/remote.php/dav/files/')) {
-        // Extract the actual file path from WebDAV URL
-        const pathParts = path.split('/');
-        const userIndex = pathParts.findIndex((part: string) => part === 'files') + 2; // Skip username
-        path = '/' + pathParts.slice(userIndex).join('/');
+      // Plain path inside the user's files ("/Documents/My File.txt"). Hrefs are percent-encoded,
+      // so they are decoded here and encoded once again when the path is used in a request.
+      let path: string | undefined;
+      if (item.href) {
+        path = filePathFromHref(String(item.href));
+      } else if (item.path) {
+        path = String(item.path);
+        // Remove trailing slash for directories
+        if (path.endsWith('/') && path !== '/') {
+          path = path.slice(0, -1);
+        }
       }
-      
-      // Remove trailing slash for directories
-      if (path.endsWith('/') && path !== '/') {
-        path = path.slice(0, -1);
+
+      // Skip entries outside the user's files, or with an href that cannot be decoded
+      if (!path) {
+        return null;
       }
-      
+
       // Skip the current directory entry
       if (path === basePath) {
         return null;

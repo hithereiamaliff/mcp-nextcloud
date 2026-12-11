@@ -1,24 +1,25 @@
 import { BaseNextcloudClient } from './base.js';
+import { encodeFilePath, filePathFromHref } from '../utils/dav-path.js';
 
 export class WebDAVClient extends BaseNextcloudClient {
   public async listDirectory(path: string): Promise<any> {
     return this.makeRequest<any>({
       method: 'PROPFIND',
-      url: `/remote.php/dav/files/{username}/${path}`,
+      url: this.fileUrl(path),
     });
   }
 
   public async readFile(path: string): Promise<string> {
     return this.makeRequest<string>({
       method: 'GET',
-      url: `/remote.php/dav/files/{username}/${path}`,
+      url: this.fileUrl(path),
     });
   }
 
   public async writeFile(path: string, content: string): Promise<void> {
     await this.makeRequest<void>({
       method: 'PUT',
-      url: `/remote.php/dav/files/{username}/${path}`,
+      url: this.fileUrl(path),
       data: content,
     });
   }
@@ -26,14 +27,14 @@ export class WebDAVClient extends BaseNextcloudClient {
   public async createDirectory(path: string): Promise<void> {
     await this.makeRequest<void>({
       method: 'MKCOL',
-      url: `/remote.php/dav/files/{username}/${path}`,
+      url: this.fileUrl(path),
     });
   }
 
   public async deleteResource(path: string): Promise<void> {
     await this.makeRequest<void>({
       method: 'DELETE',
-      url: `/remote.php/dav/files/{username}/${path}`,
+      url: this.fileUrl(path),
     });
   }
 
@@ -55,7 +56,7 @@ export class WebDAVClient extends BaseNextcloudClient {
   public async getFileMetadata(path: string): Promise<any> {
     return this.makeRequest<any>({
       method: 'PROPFIND',
-      url: `/remote.php/dav/files/{username}/${path}`,
+      url: this.fileUrl(path),
       headers: {
         'Depth': '0'
       }
@@ -66,10 +67,12 @@ export class WebDAVClient extends BaseNextcloudClient {
    * Check if file exists
    */
   public async fileExists(path: string): Promise<boolean> {
+    // Built outside the try, so an invalid path is reported instead of read as "does not exist".
+    const url = this.fileUrl(path);
     try {
       await this.makeRequest<any>({
         method: 'HEAD',
-        url: `/remote.php/dav/files/{username}/${path}`,
+        url,
       });
       return true;
     } catch (error) {
@@ -136,7 +139,11 @@ export class WebDAVClient extends BaseNextcloudClient {
 
         // If it's a directory and we haven't reached max depth, recurse
         if (item.isDirectory && currentDepth < maxDepth) {
-          const itemPath = item.path || item.href || `${path}/${item.name}`;
+          // Hrefs are percent-encoded: decode them to a plain path, which listDirectory encodes again.
+          const itemPath = item.path || (item.href ? filePathFromHref(item.href) : `${path}/${item.name}`);
+          if (!itemPath) {
+            continue; // the href is not inside the user's files
+          }
           await this.listDirectoryRecursiveInternal(
             itemPath,
             allFiles,
@@ -149,5 +156,15 @@ export class WebDAVClient extends BaseNextcloudClient {
       console.warn(`Failed to list directory ${path}:`, error);
       // Continue with other directories even if one fails
     }
+  }
+
+  /**
+   * URL of a file or folder in the user's files. The path is checked and each folder and file
+   * name is percent-encoded (see encodeFilePath), so the URL cannot leave
+   * /remote.php/dav/files/<user>/: a path with "." or ".." segments, "\", "%" or control
+   * characters throws an InvalidPathError before any request is sent.
+   */
+  private fileUrl(path: string): string {
+    return `/remote.php/dav/files/${encodeURIComponent(this.username)}/${encodeFilePath(path)}`;
   }
 }

@@ -2,6 +2,7 @@ import { FileIndexer } from './file-indexer.js';
 import { ContentExtractor, ContentAnalyzer } from './content-extractor.js';
 import { WebDAVClient } from '../client/webdav.js';
 import { getClient } from './client-manager.js';
+import { filePathFromHref, normalizeFilePath } from './dav-path.js';
 import {
   SearchOptions,
   SearchResult,
@@ -40,6 +41,11 @@ export class SearchEngine {
   async search(options: SearchOptions): Promise<SearchResult[]> {
     console.log('Starting search with options:', options);
 
+    // Check the base path before the try block: an invalid path must fail with its own error,
+    // not be retried by the fallback search.
+    const basePath = normalizeFilePath(options.basePath ?? '/', 'basePath');
+    options = { ...options, basePath };
+
     // Parse and validate query outside try block for scope
     const parsedQuery = this.parseQuery(options.query);
     if (parsedQuery.terms.length === 0) {
@@ -56,8 +62,8 @@ export class SearchEngine {
       }
 
       // Get file index with smart mode selection
-      const useQuickMode = options.basePath === '/' || !options.basePath;
-      const index = await this.indexer.getIndex(options.basePath || '/', useQuickMode);
+      const useQuickMode = basePath === '/';
+      const index = await this.indexer.getIndex(basePath, useQuickMode);
       console.log(`Searching in index with ${index.fileCount} files (quick mode: ${useQuickMode})`);
 
       // Apply file type and date filters first to reduce search scope
@@ -241,7 +247,11 @@ export class SearchEngine {
 
       for (const item of items) {
         try {
-          const path = item.path || item.href || `${basePath}/${item.name}`;
+          // Hrefs are percent-encoded: decode them to the plain path the file tools take.
+          const path = item.path || (item.href ? filePathFromHref(item.href) : `${basePath}/${item.name}`);
+          if (!path) {
+            continue; // the href is not inside the user's files
+          }
           const name = item.name || path.split('/').pop() || '';
           const extension = name.includes('.') ? name.split('.').pop()?.toLowerCase() || '' : '';
           
