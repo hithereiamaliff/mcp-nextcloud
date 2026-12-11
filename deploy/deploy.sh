@@ -82,6 +82,9 @@ if ! wait_until 120 serves "$(container "$next")" "$next"; then
   exit 1
 fi
 log "app-$next is healthy."
+# Analytics live in a shared volume that older images left owned by root, so the
+# app (user mcp) could not save them. Make sure it can.
+docker exec -u root "$(container "$next")" chown -R mcp:nodejs /app/data || true
 
 # 3. Switch the proxy to the new color.
 if ! point_proxy_at "$next"; then
