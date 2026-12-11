@@ -5,6 +5,7 @@ import { WebDAVClient } from '../client/webdav.js';
 import { prefixToolName } from '../utils/tool-naming.js';
 import { SearchEngine } from '../utils/search-engine.js';
 import { SearchScope } from '../models/webdav-search.js';
+import { normalizeFilePath } from '../utils/webdav-path.js';
 
 /**
  * Register WebDAV tools with the MCP server
@@ -166,7 +167,11 @@ export function registerWebDAVTools(server: McpServer) {
     async (options) => {
       const searchStartTime = Date.now();
       console.log('WebDAV unified search started with options:', options);
-      
+
+      // Reject an invalid basePath (such as "../..") before searching. The error is reported to
+      // the caller as is, rather than as a failed or empty search.
+      const basePath = normalizeFilePath(options.basePath ?? '/', 'basePath');
+
       try {
         // Add timeout handling for the entire operation
         const SEARCH_TIMEOUT = 20000; // 20 seconds
@@ -175,6 +180,7 @@ export function registerWebDAVTools(server: McpServer) {
           // Parse date ranges if provided
           const searchOptions = {
             ...options,
+            basePath,
             searchIn: options.searchIn as SearchScope[],
             dateRange: options.dateRange ? {
               from: options.dateRange.from ? new Date(options.dateRange.from) : undefined,
@@ -183,7 +189,7 @@ export function registerWebDAVTools(server: McpServer) {
           };
 
           // Optimize search parameters for root directory searches
-          if (options.basePath === '/' || !options.basePath) {
+          if (basePath === '/') {
             console.log('Root directory search detected, applying optimizations');
             
             // For root searches, use more aggressive limits
@@ -241,8 +247,8 @@ export function registerWebDAVTools(server: McpServer) {
           totalResults: results.length,
           searchDurationMs: searchDuration,
           searchTime: new Date().toISOString(),
-          basePath: options.basePath || '/',
-          quickSearchEnabled: options.quickSearch !== false && (options.basePath === '/' || !options.basePath),
+          basePath,
+          quickSearchEnabled: options.quickSearch !== false && basePath === '/',
           ...(options.fileTypes && { fileTypesFilter: options.fileTypes }),
           ...(options.sizeRange && { sizeRangeFilter: options.sizeRange }),
           ...(options.dateRange && { dateRangeFilter: options.dateRange })
