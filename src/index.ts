@@ -7,6 +7,7 @@ import { createClientSet, runWithClients } from './utils/client-manager.js';
 import { registerNotesTools } from './tools/notes.tools.js';
 import { registerCalendarTools } from './tools/calendar.tools.js';
 import { registerCalendarDebugTools } from './tools/calendar-debug.tools.js';
+import { registerTasksTools } from './tools/tasks.tools.js';
 import { registerContactsTools } from './tools/contacts.tools.js';
 import { registerTablesTools } from './tools/tables.tools.js';
 import { registerWebDAVTools } from './tools/webdav.tools.js';
@@ -57,6 +58,7 @@ export default function createStatelessServer({
   const toolSets: ToolRegistrationFn[] = [
     registerNotesTools,
     registerCalendarTools,
+    registerTasksTools,
     registerContactsTools,
     registerTablesTools,
     registerWebDAVTools,
@@ -85,11 +87,12 @@ export default function createStatelessServer({
               available_tools: [
                 'Notes: nextcloud_notes_create_note, nextcloud_notes_update_note, nextcloud_notes_append_content, nextcloud_notes_search_notes, nextcloud_notes_delete_note',
                 'Calendar: nextcloud_calendar_list_calendars, nextcloud_calendar_create_event, nextcloud_calendar_list_events, nextcloud_calendar_get_event, nextcloud_calendar_update_event, nextcloud_calendar_delete_event',
+                'Tasks: nextcloud_tasks_list_task_lists, nextcloud_tasks_list_tasks, nextcloud_tasks_get_task, nextcloud_tasks_create_task, nextcloud_tasks_update_task, nextcloud_tasks_complete_task, nextcloud_tasks_delete_task',
                 'Contacts: nextcloud_contacts_list_addressbooks, nextcloud_contacts_create_addressbook, nextcloud_contacts_delete_addressbook, nextcloud_contacts_list_contacts, nextcloud_contacts_create_contact, nextcloud_contacts_delete_contact',
                 'Tables: nextcloud_tables_list_tables, nextcloud_tables_get_schema, nextcloud_tables_read_table, nextcloud_tables_insert_row, nextcloud_tables_update_row, nextcloud_tables_delete_row',
-                'WebDAV: nextcloud_webdav_list_directory, nextcloud_webdav_read_file, nextcloud_webdav_write_file, nextcloud_webdav_create_directory, nextcloud_webdav_delete_resource'
+                'WebDAV: nextcloud_webdav_list_directory, nextcloud_webdav_read_file, nextcloud_webdav_write_file, nextcloud_webdav_create_directory, nextcloud_webdav_delete_resource, nextcloud_webdav_search_files'
               ],
-              total_tools: 29,
+              total_tools: 36,
             }, null, 2),
           },
         ],

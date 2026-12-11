@@ -4,6 +4,7 @@ import { CalendarClient } from '../client/calendar.js';
 import { ContactsClient } from '../client/contacts.js';
 import { TablesClient } from '../client/tables.js';
 import { WebDAVClient } from '../client/webdav.js';
+import { TasksClient } from '../client/tasks.js';
 
 // Per-request client set (used by HTTP server via AsyncLocalStorage)
 export interface ClientSet {
@@ -12,6 +13,7 @@ export interface ClientSet {
   contacts: ContactsClient;
   tables: TablesClient;
   webdav: WebDAVClient;
+  tasks: TasksClient;
 }
 
 const requestStore = new AsyncLocalStorage<ClientSet>();
@@ -24,6 +26,7 @@ export function createClientSet(host: string, username: string, password: string
     contacts: new ContactsClient(host, username, password),
     tables: new TablesClient(host, username, password),
     webdav: new WebDAVClient(host, username, password),
+    tasks: new TasksClient(host, username, password),
   };
 }
 
@@ -38,6 +41,7 @@ let calendarClient: CalendarClient | undefined;
 let contactsClient: ContactsClient | undefined;
 let tablesClient: TablesClient | undefined;
 let webDAVClient: WebDAVClient | undefined;
+let tasksClient: TasksClient | undefined;
 
 let credentials: { host: string; username: string; password: string } | undefined;
 
@@ -49,6 +53,7 @@ export function setCredentials(host: string, username: string, password: string)
   contactsClient = undefined;
   tablesClient = undefined;
   webDAVClient = undefined;
+  tasksClient = undefined;
 }
 
 // For backward compatibility
@@ -82,6 +87,7 @@ function ensureClientsInitialized() {
     contactsClient = new ContactsClient(credentials.host, credentials.username, credentials.password);
     tablesClient = new TablesClient(credentials.host, credentials.username, credentials.password);
     webDAVClient = new WebDAVClient(credentials.host, credentials.username, credentials.password);
+    tasksClient = new TasksClient(credentials.host, credentials.username, credentials.password);
   }
 }
 
@@ -94,6 +100,7 @@ export function getClient<T>(client: new (...args: any[]) => T): T {
     if (client === ContactsClient) return requestClients.contacts as any;
     if (client === TablesClient) return requestClients.tables as any;
     if (client === WebDAVClient) return requestClients.webdav as any;
+    if (client === TasksClient) return requestClients.tasks as any;
     throw new Error(`Unknown client type: ${client}`);
   }
 
@@ -114,6 +121,9 @@ export function getClient<T>(client: new (...args: any[]) => T): T {
   }
   if (client === WebDAVClient) {
     return webDAVClient as any;
+  }
+  if (client === TasksClient) {
+    return tasksClient as any;
   }
   throw new Error(`Unknown client type: ${client}`);
 }

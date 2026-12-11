@@ -11,13 +11,13 @@
 > *   **Dependencies:** This project uses npm for package management, whereas the original uses Python's dependency management tools.
 > *   **Deployment:** Now supports both local development and cloud deployment via Smithery.
 
-The Nextcloud MCP (Model Context Protocol) server allows Large Language Models (LLMs) like OpenAI's GPT, Google's Gemini, or Anthropic's Claude to interact with your Nextcloud instance. This enables automation of various Nextcloud actions across Notes, Calendar, Contacts, Tables, and WebDAV file operations.
+The Nextcloud MCP (Model Context Protocol) server allows Large Language Models (LLMs) like OpenAI's GPT, Google's Gemini, or Anthropic's Claude to interact with your Nextcloud instance. This enables automation of various Nextcloud actions across Notes, Calendar, Tasks, Contacts, Tables, and WebDAV file operations.
 
 The hosted HTTP integration now supports a safer multi-user flow through the MCP Key Service. Instead of embedding raw Nextcloud credentials in the connector URL, hosted clients can use a user-scoped `usr_...` key and let the server resolve credentials server-side.
 
 ## Features
 
-The server provides integration with multiple Nextcloud apps, enabling LLMs to interact with your Nextcloud data through a comprehensive set of **30 tools** across 5 main categories.
+The server provides integration with multiple Nextcloud apps, enabling LLMs to interact with your Nextcloud data through a comprehensive set of **37 tools** across 6 main categories.
 
 ## Supported Nextcloud Apps
 
@@ -25,11 +25,12 @@ The server provides integration with multiple Nextcloud apps, enabling LLMs to i
 |-----|----------------|-------------|
 | **Notes** | ✅ Full Support | Create, read, update, delete, search, and append to notes. |
 | **Calendar** | ✅ Full Support | Complete calendar integration - manage calendars and events via CalDAV. |
+| **Tasks** | ✅ Full Support | Create, update, tick off (complete), reopen, and delete tasks and subtasks via CalDAV - the same task lists the Nextcloud Tasks app shows. |
 | **Tables** | ✅ Full Support | Complete table operations - list tables, get schemas, and perform CRUD operations on rows. |
 | **Files (WebDAV)** | ✅ Full Support | Complete file system access - browse directories, read/write files, create/delete resources. |
 | **Contacts** | ✅ Full Support | Create, read, update, and delete contacts and address books via CardDAV. |
 
-## Available Tools (30 Total)
+## Available Tools (37 Total)
 
 ### 📝 Notes Tools (5 tools)
 
@@ -51,6 +52,26 @@ The server provides integration with multiple Nextcloud apps, enabling LLMs to i
 | `nextcloud_calendar_get_event` | Get detailed information about a specific event |
 | `nextcloud_calendar_update_event` | Update any aspect of an existing event |
 | `nextcloud_calendar_delete_event` | Delete a calendar event |
+
+### ✅ Tasks Tools (7 tools)
+
+| Tool | Description |
+|------|-------------|
+| `nextcloud_tasks_list_task_lists` | List the task lists (calendars that can hold tasks), including which ones are read-only |
+| `nextcloud_tasks_list_tasks` | List open, completed, or all tasks from one list or every list, with optional text search |
+| `nextcloud_tasks_get_task` | Get the full details of a task by its id or UID |
+| `nextcloud_tasks_create_task` | Create a task or subtask with title, notes, start/due dates, priority, and tags |
+| `nextcloud_tasks_update_task` | Change or clear a task's title, notes, dates, priority, tags, or parent task |
+| `nextcloud_tasks_complete_task` | Tick a task as done, or reopen it (`completed: false`) |
+| `nextcloud_tasks_delete_task` | Delete a task; subtasks are only deleted when `deleteSubtasks: true` is passed |
+
+Tasks behave as they do in the [Nextcloud Tasks app](https://apps.nextcloud.com/apps/tasks):
+
+- Completing a task also completes its open subtasks; reopening a subtask reopens its completed parent tasks.
+- Completing a repeating task moves it to its next occurrence instead of closing it.
+- Dates are either all-day (`2026-12-20`) or a date and time (`2026-12-20T17:00:00+08:00`; without an offset the time is "floating" local time).
+- Changes are made with ETag checks, so an edit made at the same time in another app is not overwritten.
+- Deleted tasks go to Nextcloud's trash bin (Tasks or Calendar app), where they can be restored until the retention period ends.
 
 ### 👥 Contacts Tools (6 tools)
 
@@ -676,10 +697,15 @@ If you deploy your own instance:
    - Ensure the Nextcloud instance is accessible
 
 3. **Missing Tools**:
-   - Run the `hello` tool to verify all 30 tools are available
+   - Run the `hello` tool to verify all 37 tools are available
    - Check the server logs for any initialization errors
 
-4. **Search Timeout Issues**:
+4. **No Task Lists Found**:
+   - Tasks are stored in calendars that can hold tasks (VTODO). The default "Personal" calendar may only allow events
+   - Create a list with "Add List…" in the [Tasks app](https://apps.nextcloud.com/apps/tasks)
+   - Lists shared with you without edit rights show `readOnly: true`; their tasks can be read but not changed
+
+5. **Search Timeout Issues**:
    - Use `quickSearch: true` for root directory searches
    - Specify a `basePath` like "/Documents" instead of searching root "/"
    - Add `fileTypes` filters to narrow the search scope
