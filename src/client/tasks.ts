@@ -3,6 +3,7 @@ import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { XMLParser } from 'fast-xml-parser';
 import ICAL from 'ical.js';
 import { BaseNextcloudClient } from './base.js';
+import { assertSafeId, lastPathSegment } from '../utils/dav-path.js';
 import {
   CompletionResult,
   ListTasksOptions,
@@ -1145,20 +1146,8 @@ function isValidDate(year: number, month: number, day: number): boolean {
 }
 
 // -----------------------------------------------------------------------------
-// WebDAV helpers
+// WebDAV helpers (ids are validated by assertSafeId from utils/dav-path)
 // -----------------------------------------------------------------------------
-
-/**
- * Rejects ids that could escape the task list in a URL ("..", slashes, percent signs).
- * Ids come from the model, so they must never be able to address other Nextcloud resources.
- */
-function assertSafeId(value: string, name: string): string {
-  const id = (value ?? '').trim();
-  if (!id || id === '.' || id === '..' || /[/\\%\u0000-\u001f\u007f]/.test(id)) {
-    throw new TasksError(`Invalid ${name} "${value}".`);
-  }
-  return id;
-}
 
 function parseMultistatus(xml: string): DavResponse[] {
   let document: Record<string, any>;
@@ -1209,16 +1198,6 @@ function canWrite(privilegeSet: unknown): boolean {
   return (Array.isArray(privileges) ? privileges : [privileges]).some((privilege) =>
     ['all', 'write', 'write-content'].some((name) => hasKey(privilege, name))
   );
-}
-
-function lastPathSegment(href: string): string {
-  const segments = href.split('/').filter(Boolean);
-  const last = segments[segments.length - 1] ?? '';
-  try {
-    return decodeURIComponent(last);
-  } catch {
-    return last;
-  }
 }
 
 function xmlEscape(value: string): string {
