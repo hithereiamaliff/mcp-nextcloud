@@ -1,6 +1,7 @@
 import { BaseNextcloudClient } from './base.js';
 import { AddressBook, Contact } from '../models/contacts.js';
 import { XMLParser } from 'fast-xml-parser';
+import { assertSafeId, davSegment, lastPathSegment } from '../utils/dav-path.js';
 
 export class ContactsClient extends BaseNextcloudClient {
   private xmlParser = new XMLParser({
@@ -8,6 +9,20 @@ export class ContactsClient extends BaseNextcloudClient {
     attributeNamePrefix: "@_",
     allowBooleanAttributes: true,
   });
+
+  // Every URL is built here, so that ids from the model are validated and encoded and can
+  // never address anything outside the user's address books.
+  private addressBookHomePath(): string {
+    return `/remote.php/dav/addressbooks/users/${encodeURIComponent(this.username)}/`;
+  }
+
+  private addressBookPath(addressBookId: string): string {
+    return `${this.addressBookHomePath()}${davSegment(addressBookId, 'addressBookId')}/`;
+  }
+
+  private contactPath(addressBookId: string, contactId: string): string {
+    return `${this.addressBookPath(addressBookId)}${davSegment(contactId, 'contactId')}`;
+  }
 
   public async listAddressBooks(): Promise<AddressBook[]> {
     const propfindXml = `<?xml version="1.0" encoding="utf-8" ?>
@@ -20,31 +35,20 @@ export class ContactsClient extends BaseNextcloudClient {
   </d:prop>
 </d:propfind>`;
 
-    try {
-      const response = await this.makeWebDAVRequest({
-        method: 'PROPFIND',
-        url: '/remote.php/dav/addressbooks/users/{username}/',
-        data: propfindXml,
-        headers: {
-          'Depth': '1',
-        },
-      });
+    // Failures (wrong password, server down) are reported as errors, not as a default address book.
+    const response = await this.makeWebDAVRequest({
+      method: 'PROPFIND',
+      url: this.addressBookHomePath(),
+      data: propfindXml,
+      headers: {
+        'Depth': '1',
+      },
+    }, 'list address books');
 
-      const addressBooks = this.parseAddressBooksResponse(response);
-      
-      // If no address books found, assume default "contacts" exists
-      if (addressBooks.length === 0) {
-        return [{
-          id: 'contacts',
-          displayName: 'Contacts',
-          description: 'Default address book',
-          ctag: '',
-        }];
-      }
-      
-      return addressBooks;
-    } catch (error) {
-      // Return default contacts as fallback
+    const addressBooks = this.parseAddressBooksResponse(response);
+
+    // If no address books found, assume default "contacts" exists
+    if (addressBooks.length === 0) {
       return [{
         id: 'contacts',
         displayName: 'Contacts',
@@ -52,6 +56,8 @@ export class ContactsClient extends BaseNextcloudClient {
         ctag: '',
       }];
     }
+
+    return addressBooks;
   }
 
   public async createAddressBook(
@@ -77,9 +83,9 @@ export class ContactsClient extends BaseNextcloudClient {
 
     await this.makeWebDAVRequest({
       method: 'MKCOL',
-      url: `/remote.php/dav/addressbooks/users/{username}/${addressBookId}/`,
+      url: this.addressBookPath(addressBookId),
       data: mkcolXml,
-    });
+    }, `create address book "${displayName}"`);
 
     return {
       id: addressBookId,
@@ -90,10 +96,11 @@ export class ContactsClient extends BaseNextcloudClient {
   }
 
   public async deleteAddressBook(addressBookId: string): Promise<void> {
+    const addressBook = assertSafeId(addressBookId, 'addressBookId');
     await this.makeWebDAVRequest({
       method: 'DELETE',
-      url: `/remote.php/dav/addressbooks/users/{username}/${addressBookId}/`,
-    });
+      url: this.addressBookPath(addressBook),
+    }, `delete address book "${addressBook}"`);
   }
 
   public async listContacts(addressBookId: string): Promise<Contact[]> {
@@ -107,44 +114,44 @@ export class ContactsClient extends BaseNextcloudClient {
   </d:prop>
 </d:propfind>`;
 
-    try {
-      const response = await this.makeWebDAVRequest({
-        method: 'PROPFIND',
-        url: `/remote.php/dav/addressbooks/users/{username}/${addressBookId}/`,
-        data: propfindXml,
-        headers: {
-          'Depth': '1',
-        },
-      });
+    // Failures (unknown address book, invalid id) are reported as errors, not as an empty list.
+    const addressBook = assertSafeId(addressBookId, 'addressBookId');
+    const response = await this.makeWebDAVRequest({
+      method: 'PROPFIND',
+      url: this.addressBookPath(addressBook),
+      data: propfindXml,
+      headers: {
+        'Depth': '1',
+      },
+    }, `list contacts of address book "${addressBook}"`);
 
-      return this.parseContactsResponse(response);
-    } catch (error) {
-      return [];
-    }
+    return this.parseContactsResponse(response);
   }
 
   public async createContact(
     addressBookId: string,
     contact: Partial<Contact>
   ): Promise<Contact> {
+    const addressBook = assertSafeId(addressBookId, 'addressBookId');
+
     // Generate a unique contact ID
     const contactId = `contact-${Date.now()}.vcf`;
-    
+
     // Create vCard content
     const vcard = this.createVCard(contact);
 
     await this.makeWebDAVRequest({
       method: 'PUT',
-      url: `/remote.php/dav/addressbooks/users/{username}/${addressBookId}/${contactId}`,
+      url: this.contactPath(addressBook, contactId),
       data: vcard,
       headers: {
         'Content-Type': 'text/vcard; charset=utf-8',
       },
-    });
+    }, `create a contact in address book "${addressBook}"`);
 
     return {
       id: contactId,
-      addressBookId,
+      addressBookId: addressBook,
       ...contact,
     };
   }
@@ -153,10 +160,12 @@ export class ContactsClient extends BaseNextcloudClient {
     addressBookId: string,
     contactId: string
   ): Promise<void> {
+    const addressBook = assertSafeId(addressBookId, 'addressBookId');
+    const id = assertSafeId(contactId, 'contactId');
     await this.makeWebDAVRequest({
       method: 'DELETE',
-      url: `/remote.php/dav/addressbooks/users/{username}/${addressBookId}/${contactId}`,
-    });
+      url: this.contactPath(addressBook, id),
+    }, `delete contact "${id}" from address book "${addressBook}"`);
   }
 
   private parseAddressBooksResponse(xmlResponse: string): AddressBook[] {
@@ -198,9 +207,8 @@ export class ContactsClient extends BaseNextcloudClient {
                       prop['x1:getctag'] ||
                       prop.getctag || '';
 
-          // Extract addressbook ID from href
-          const pathParts = href.split('/');
-          const id = pathParts[pathParts.length - 2] || pathParts[pathParts.length - 1];
+          // Extract addressbook ID from href (decoded, so it can be passed back as addressBookId)
+          const id = lastPathSegment(href);
 
           if (id && id !== 'users' && id !== this.username) {
             addressBooks.push({
@@ -273,8 +281,8 @@ export class ContactsClient extends BaseNextcloudClient {
           // Decode HTML entities
           const decodedVCard = this.decodeHtmlEntities(addressData);
           const contact = this.parseVCard(decodedVCard);
-          const pathParts = href.split('/');
-          const id = pathParts[pathParts.length - 1];
+          // Decoded, so it can be passed back as contactId
+          const id = lastPathSegment(href);
           const etag = prop['d:getetag'] ||
                       prop['D:getetag'] ||
                       prop.getetag || '';

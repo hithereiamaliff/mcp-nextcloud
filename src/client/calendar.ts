@@ -1,6 +1,7 @@
 import { BaseNextcloudClient } from './base.js';
 import { Calendar, Event } from '../models/calendar.js';
 import { XMLParser } from 'fast-xml-parser';
+import { assertSafeId, davSegment, lastPathSegment } from '../utils/dav-path.js';
 
 export class CalendarClient extends BaseNextcloudClient {
   private xmlParser = new XMLParser({
@@ -8,6 +9,20 @@ export class CalendarClient extends BaseNextcloudClient {
     attributeNamePrefix: "@_",
     allowBooleanAttributes: true,
   });
+
+  // Every URL is built here, so that ids from the model are validated and encoded and can
+  // never address anything outside the user's calendars.
+  private calendarHomePath(): string {
+    return `/remote.php/dav/calendars/${encodeURIComponent(this.username)}/`;
+  }
+
+  private calendarPath(calendarId: string): string {
+    return `${this.calendarHomePath()}${davSegment(calendarId, 'calendarId')}/`;
+  }
+
+  private eventPath(calendarId: string, eventId: string): string {
+    return `${this.calendarPath(calendarId)}${davSegment(eventId, 'eventId')}`;
+  }
 
   public async listCalendars(): Promise<Calendar[]> {
     const propfindXml = `<?xml version="1.0" encoding="utf-8" ?>
@@ -22,73 +37,72 @@ export class CalendarClient extends BaseNextcloudClient {
   </d:prop>
 </d:propfind>`;
 
-    try {
-      // First try the standard discovery
-      const response = await this.makeWebDAVRequest({
-        method: 'PROPFIND',
-        url: '/remote.php/dav/calendars/{username}/',
-        data: propfindXml,
-        headers: {
-          'Depth': '1',
-        },
-      });
+    // First try the standard discovery. Failures (wrong password, server down) are reported
+    // as errors, not as an empty list.
+    const response = await this.makeWebDAVRequest({
+      method: 'PROPFIND',
+      url: this.calendarHomePath(),
+      data: propfindXml,
+      headers: {
+        'Depth': '1',
+      },
+    }, 'list calendars');
 
-      const calendars = this.parseCalendarsResponse(response);
-      
-      // If no calendars found, try to check for default "personal" calendar
-      if (calendars.length === 0) {
-        try {
-          const defaultResponse = await this.makeWebDAVRequest({
-            method: 'PROPFIND',
-            url: '/remote.php/dav/calendars/{username}/personal/',
-            data: propfindXml,
-            headers: {
-              'Depth': '0',
-            },
-          });
-          
-          const defaultCalendars = this.parseCalendarsResponse(defaultResponse);
-          if (defaultCalendars.length > 0) {
-            return [{
-              id: 'personal',
-              displayName: 'Personal',
-              description: 'Default calendar',
-              ctag: '',
-            }];
-          }
-        } catch (error) {
-          // No default personal calendar found
+    const calendars = this.parseCalendarsResponse(response);
+
+    // If no calendars found, try to check for default "personal" calendar
+    if (calendars.length === 0) {
+      try {
+        const defaultResponse = await this.makeWebDAVRequest({
+          method: 'PROPFIND',
+          url: this.calendarPath('personal'),
+          data: propfindXml,
+          headers: {
+            'Depth': '0',
+          },
+        }, 'look up the default calendar "personal"');
+
+        const defaultCalendars = this.parseCalendarsResponse(defaultResponse);
+        if (defaultCalendars.length > 0) {
+          return [{
+            id: 'personal',
+            displayName: 'Personal',
+            description: 'Default calendar',
+            ctag: '',
+          }];
         }
+      } catch (error) {
+        // No default personal calendar found
       }
-      
-      return calendars;
-    } catch (error) {
-      return [];
     }
+
+    return calendars;
   }
 
   public async createEvent(
     calendarId: string,
     event: Partial<Event>
   ): Promise<Event> {
+    const calendar = assertSafeId(calendarId, 'calendarId');
+
     // Generate a unique event ID
     const eventId = `event-${Date.now()}.ics`;
-    
+
     // Create iCalendar content
     const icalendar = this.createICalendar(event);
 
     await this.makeWebDAVRequest({
       method: 'PUT',
-      url: `/remote.php/dav/calendars/{username}/${calendarId}/${eventId}`,
+      url: this.eventPath(calendar, eventId),
       data: icalendar,
       headers: {
         'Content-Type': 'text/calendar; charset=utf-8',
       },
-    });
+    }, `create an event in calendar "${calendar}"`);
 
     return {
       id: eventId,
-      calendarId,
+      calendarId: calendar,
       ...event,
     };
   }
@@ -113,11 +127,12 @@ export class CalendarClient extends BaseNextcloudClient {
   </C:filter>
 </C:calendar-query>`;
 
+    const calendar = assertSafeId(calendarId, 'calendarId');
     const response = await this.makeWebDAVRequest({
       method: 'REPORT',
-      url: `/remote.php/dav/calendars/{username}/${calendarId}/`,
+      url: this.calendarPath(calendar),
       data: reportXml,
-    });
+    }, `list events of calendar "${calendar}"`);
 
     return this.parseEventsResponse(response);
   }
@@ -126,13 +141,15 @@ export class CalendarClient extends BaseNextcloudClient {
     calendarId: string,
     eventId: string
   ): Promise<Event> {
+    const calendar = assertSafeId(calendarId, 'calendarId');
+    const id = assertSafeId(eventId, 'eventId');
     const response = await this.makeWebDAVRequest({
       method: 'GET',
-      url: `/remote.php/dav/calendars/{username}/${calendarId}/${eventId}`,
-    });
+      url: this.eventPath(calendar, id),
+    }, `get event "${id}" from calendar "${calendar}"`);
 
     const event = this.parseICalendar(response);
-    return { ...event, id: eventId, calendarId };
+    return { ...event, id, calendarId: calendar };
   }
 
   public async updateEvent(
@@ -140,21 +157,24 @@ export class CalendarClient extends BaseNextcloudClient {
     eventId: string,
     event: Partial<Event>
   ): Promise<Event> {
+    const calendar = assertSafeId(calendarId, 'calendarId');
+    const id = assertSafeId(eventId, 'eventId');
+
     // Create iCalendar content
     const icalendar = this.createICalendar(event);
 
     await this.makeWebDAVRequest({
       method: 'PUT',
-      url: `/remote.php/dav/calendars/{username}/${calendarId}/${eventId}`,
+      url: this.eventPath(calendar, id),
       data: icalendar,
       headers: {
         'Content-Type': 'text/calendar; charset=utf-8',
       },
-    });
+    }, `update event "${id}" in calendar "${calendar}"`);
 
     return {
-      id: eventId,
-      calendarId,
+      id,
+      calendarId: calendar,
       ...event,
     };
   }
@@ -163,10 +183,12 @@ export class CalendarClient extends BaseNextcloudClient {
     calendarId: string,
     eventId: string
   ): Promise<void> {
+    const calendar = assertSafeId(calendarId, 'calendarId');
+    const id = assertSafeId(eventId, 'eventId');
     await this.makeWebDAVRequest({
       method: 'DELETE',
-      url: `/remote.php/dav/calendars/{username}/${calendarId}/${eventId}`,
-    });
+      url: this.eventPath(calendar, id),
+    }, `delete event "${id}" from calendar "${calendar}"`);
   }
 
   private parseCalendarsResponse(xmlResponse: string): Calendar[] {
@@ -247,9 +269,8 @@ export class CalendarClient extends BaseNextcloudClient {
           const order = parseInt(prop['c:calendar-order'] ||
                                prop['cal:calendar-order'] || '0');
 
-          // Extract calendar ID from href
-          const pathParts = href.split('/');
-          const id = pathParts[pathParts.length - 2] || pathParts[pathParts.length - 1];
+          // Extract calendar ID from href (decoded, so it can be passed back as calendarId)
+          const id = lastPathSegment(href);
 
           if (id && id !== 'calendars' && id !== this.username) {
             calendars.push({
@@ -301,8 +322,8 @@ export class CalendarClient extends BaseNextcloudClient {
           // Decode HTML entities
           const decodedIcal = this.decodeHtmlEntities(calendarData);
           const event = this.parseICalendar(decodedIcal);
-          const pathParts = href.split('/');
-          const id = pathParts[pathParts.length - 1];
+          // Decoded, so it can be passed back as eventId
+          const id = lastPathSegment(href);
           const etag = prop['d:getetag'] ||
                       prop['D:getetag'] ||
                       prop.getetag || '';
