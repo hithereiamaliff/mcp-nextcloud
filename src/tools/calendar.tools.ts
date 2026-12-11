@@ -95,17 +95,27 @@ export function registerCalendarTools(server: McpServer) {
 
   server.tool(
     prefixToolName('calendar_update_event'),
-    'Update an existing event',
+    'Update an existing event. Only the fields passed are changed; everything else (time zone, recurrence, ' +
+      'alarms, attendees, categories, ...) is kept. For a recurring event the change applies to the whole series.',
     {
       calendarId: z.string().describe('The ID of the calendar'),
       eventId: z.string().describe('The ID of the event'),
       event: z.object({
         summary: z.string().optional().describe('Event title/summary'),
-        description: z.string().optional().describe('Event description'),
-        dtstart: z.string().optional().describe('Start date/time (ISO format)'),
-        dtend: z.string().optional().describe('End date/time (ISO format)'),
-        location: z.string().optional().describe('Event location'),
-      }).describe('Updated event data'),
+        description: z.string().optional().describe('Event description (an empty string removes it)'),
+        dtstart: z
+          .string()
+          .optional()
+          .describe(
+            'Start date/time (ISO format, e.g. 2026-12-20T10:00:00+08:00, or YYYY-MM-DD for an all-day event). ' +
+              'The event keeps its time zone.'
+          ),
+        dtend: z
+          .string()
+          .optional()
+          .describe('End date/time, in the same form as dtstart. For an all-day event the end date is exclusive.'),
+        location: z.string().optional().describe('Event location (an empty string removes it)'),
+      }).describe('The fields to change; fields left out keep their current values'),
     },
     async ({ calendarId, eventId, event }) => {
       const result = await getClient(CalendarClient).updateEvent(calendarId, eventId, event);
