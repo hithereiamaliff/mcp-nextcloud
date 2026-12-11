@@ -7,6 +7,8 @@ export class ContactsClient extends BaseNextcloudClient {
     ignoreAttributes: false,
     attributeNamePrefix: "@_",
     allowBooleanAttributes: true,
+    // Keep all values as strings: an address book named "007" must not become the number 7.
+    parseTagValue: false,
   });
 
   public async listAddressBooks(): Promise<AddressBook[]> {
@@ -20,38 +22,19 @@ export class ContactsClient extends BaseNextcloudClient {
   </d:prop>
 </d:propfind>`;
 
-    try {
-      const response = await this.makeWebDAVRequest({
-        method: 'PROPFIND',
-        url: '/remote.php/dav/addressbooks/users/{username}/',
-        data: propfindXml,
-        headers: {
-          'Depth': '1',
-        },
-      });
+    const response = await this.makeWebDAVRequest({
+      method: 'PROPFIND',
+      url: '/remote.php/dav/addressbooks/users/{username}/',
+      data: propfindXml,
+      headers: {
+        'Depth': '1',
+      },
+    });
 
-      const addressBooks = this.parseAddressBooksResponse(response);
-      
-      // If no address books found, assume default "contacts" exists
-      if (addressBooks.length === 0) {
-        return [{
-          id: 'contacts',
-          displayName: 'Contacts',
-          description: 'Default address book',
-          ctag: '',
-        }];
-      }
-      
-      return addressBooks;
-    } catch (error) {
-      // Return default contacts as fallback
-      return [{
-        id: 'contacts',
-        displayName: 'Contacts',
-        description: 'Default address book',
-        ctag: '',
-      }];
-    }
+    // The response lists every address book of the account, the default "contacts" book
+    // included, so do not add a made-up "contacts" book when it is empty or the request fails:
+    // Nextcloud does not recreate a deleted default book, and using one that is missing fails.
+    return this.parseAddressBooksResponse(response);
   }
 
   public async createAddressBook(
@@ -69,8 +52,8 @@ export class ContactsClient extends BaseNextcloudClient {
         <d:collection />
         <c:addressbook />
       </d:resourcetype>
-      <d:displayname>${displayName}</d:displayname>
-      <c:addressbook-description>${description}</c:addressbook-description>
+      <d:displayname>${xmlEscape(displayName)}</d:displayname>
+      <c:addressbook-description>${xmlEscape(description)}</c:addressbook-description>
     </d:prop>
   </d:set>
 </d:mkcol>`;
@@ -176,11 +159,10 @@ export class ContactsClient extends BaseNextcloudClient {
 
       for (const response of responses) {
         const href = response['d:href'] || '';
-        const propstat = response['d:propstat'];
-        
-        if (!propstat || !propstat['d:prop']) continue;
+        const prop = foundProps(response);
 
-        const prop = propstat['d:prop'];
+        if (!prop) continue;
+
         const resourcetype = prop['d:resourcetype'];
 
         // Check if this is an addressbook - try different namespace variations
@@ -191,12 +173,12 @@ export class ContactsClient extends BaseNextcloudClient {
         );
         
         if (isAddressbook) {
-          const displayname = prop['d:displayname'] || '';
-          const description = prop['c:addressbook-description'] ||
-                             prop['card:addressbook-description'] || '';
-          const ctag = prop['cs:getctag'] ||
+          const displayname = xmlText(prop['d:displayname']);
+          const description = xmlText(prop['c:addressbook-description'] ||
+                             prop['card:addressbook-description']);
+          const ctag = xmlText(prop['cs:getctag'] ||
                       prop['x1:getctag'] ||
-                      prop.getctag || '';
+                      prop.getctag);
 
           // Extract addressbook ID from href
           const pathParts = href.split('/');
@@ -248,18 +230,8 @@ export class ContactsClient extends BaseNextcloudClient {
                     response['D:href'] ||
                     response.href || '';
         
-        const propstat = response['d:propstat'] ||
-                        response['D:propstat'] ||
-                        response.propstat;
-        
-        if (!propstat) {
-          continue;
-        }
+        const prop = foundProps(response);
 
-        const prop = propstat['d:prop'] ||
-                    propstat['D:prop'] ||
-                    propstat.prop;
-                    
         if (!prop) {
           continue;
         }
@@ -382,4 +354,49 @@ export class ContactsClient extends BaseNextcloudClient {
       .replace(/&gt;/g, '>')
       .replace(/&amp;/g, '&'); // This should be last
   }
+}
+
+/**
+ * The properties a <d:response> reports as found. Nextcloud answers a PROPFIND with one
+ * <d:propstat> per status: "200 OK" for the properties a resource has and "404 Not Found" for
+ * those it lacks (such as the description of an address book that has none), so propstat is an
+ * array whenever a requested property is missing.
+ */
+function foundProps(response: Record<string, any>): Record<string, any> | undefined {
+  const propstat = response['d:propstat'] || response['D:propstat'] || response.propstat;
+  const propstats: Record<string, any>[] = Array.isArray(propstat) ? propstat : propstat ? [propstat] : [];
+  for (const candidate of propstats) {
+    const status = xmlText(candidate['d:status'] || candidate['D:status'] || candidate.status);
+    const prop = candidate['d:prop'] || candidate['D:prop'] || candidate.prop;
+    if (/^HTTP\/\S+\s+2\d\d\b/.test(status.trim()) && prop && typeof prop === 'object') {
+      return prop;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The text of a parsed XML element, or '' if it is missing or empty. An element with attributes
+ * parses into an object: Nextcloud sends the ctag as
+ * <x1:getctag xmlns:x1="http://calendarserver.org/ns/">2</x1:getctag>, which becomes
+ * { '#text': '2', '@_xmlns:x1': 'http://calendarserver.org/ns/' }.
+ */
+function xmlText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'object' && '#text' in value) {
+    return xmlText((value as Record<string, unknown>)['#text']);
+  }
+  return '';
+}
+
+/** Escapes text for an XML request body, so that names such as "Friends & Family" stay valid XML. */
+function xmlEscape(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
