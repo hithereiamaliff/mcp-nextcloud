@@ -52,6 +52,8 @@ const PORT = parseInt(process.env.PORT || '8080', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const ANALYTICS_FILE = process.env.ANALYTICS_FILE || '/app/data/nextcloud-mcp-analytics.json';
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+// "blue" or "green" in blue-green deployments (see deploy/deploy.sh); unset otherwise.
+const DEPLOY_COLOR = process.env.DEPLOY_COLOR || undefined;
 const ENABLE_MCP_DIAGNOSTICS = /^(1|true|yes|on)$/i.test(process.env.ENABLE_MCP_DIAGNOSTICS || '');
 const ENABLE_SMITHERY_ENDPOINT = /^(1|true|yes|on)$/i.test(process.env.ENABLE_SMITHERY_ENDPOINT || '');
 const MCP_TRACE_HTTP = ENABLE_MCP_DIAGNOSTICS || /^(1|true|yes|on)$/i.test(process.env.MCP_TRACE_HTTP || '');
@@ -222,27 +224,25 @@ function saveAnalytics(): void {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(ANALYTICS_FILE, JSON.stringify(analytics, null, 2));
+    // Write a temporary file and rename it, so the file is replaced in one step.
+    // During a blue-green deploy two containers save to the same file, and a
+    // plain write could interleave and leave it corrupt.
+    const tmpFile = `${ANALYTICS_FILE}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmpFile, JSON.stringify(analytics, null, 2));
+      fs.renameSync(tmpFile, ANALYTICS_FILE);
+    } finally {
+      fs.rmSync(tmpFile, { force: true });
+    }
   } catch (error) {
     console.warn('Could not save analytics file:', error);
   }
 }
 
-// Auto-save analytics every 5 minutes
-setInterval(saveAnalytics, 5 * 60 * 1000);
-
-// Save on process exit
-process.on('SIGTERM', () => {
-  console.log('Saving analytics before shutdown...');
-  saveAnalytics();
-  process.exit(0);
-});
-
-process.on('SIGINT', () => {
-  console.log('Saving analytics before shutdown...');
-  saveAnalytics();
-  process.exit(0);
-});
+// Auto-save analytics every 30 seconds. During a blue-green deploy the old and new
+// containers run side by side for a moment and share this file, so frequent saves
+// keep the counts lost in the handover to a few seconds.
+setInterval(saveAnalytics, 30 * 1000);
 
 const analytics: Analytics = loadAnalytics();
 
@@ -680,6 +680,7 @@ app.get('/health', (req: Request, res: Response) => {
     version: '1.0.0',
     transport: 'streamable-http',
     timestamp: new Date().toISOString(),
+    ...(DEPLOY_COLOR ? { color: DEPLOY_COLOR } : {}),
   });
 });
 
@@ -1397,7 +1398,7 @@ app.get('/', (req: Request, res: Response) => {
   });
 });
 
-app.listen(PORT, HOST, () => {
+const httpServer = app.listen(PORT, HOST, () => {
   console.log('='.repeat(60));
   console.log('Nextcloud MCP Server (Streamable HTTP)');
   console.log('='.repeat(60));
@@ -1414,6 +1415,40 @@ app.listen(PORT, HOST, () => {
   console.log(`Smithery endpoint: ${ENABLE_SMITHERY_ENDPOINT ? '/smithery/mcp' : 'disabled'}`);
   console.log(`Diagnostics endpoint: ${ENABLE_MCP_DIAGNOSTICS ? '/mcp-debug/open' : 'disabled'}`);
   console.log(`Debug tools: ${IS_PRODUCTION ? 'disabled (production)' : 'enabled (development)'}`);
+  if (DEPLOY_COLOR) {
+    console.log(`Deployment color: ${DEPLOY_COLOR}`);
+  }
   console.log('='.repeat(60));
   console.log('');
 });
+
+// Graceful shutdown: stop accepting connections, let in-flight requests finish
+// (for up to SHUTDOWN_TIMEOUT_MS), then save analytics and exit. Blue-green deploys
+// stop the old container this way after traffic has moved to the new one, so no
+// request is cut off. A second signal exits at once.
+const SHUTDOWN_TIMEOUT_MS = 60 * 1000;
+let shuttingDown = false;
+
+function exitAfterSavingAnalytics(): never {
+  console.log('Saving analytics before shutdown...');
+  saveAnalytics();
+  process.exit(0);
+}
+
+function shutdown(signal: NodeJS.Signals): void {
+  if (shuttingDown) {
+    console.log(`${signal} received again, exiting now`);
+    exitAfterSavingAnalytics();
+  }
+  shuttingDown = true;
+  console.log(`${signal} received, finishing in-flight requests before shutdown...`);
+  httpServer.close(() => exitAfterSavingAnalytics());
+  httpServer.closeIdleConnections();
+  setTimeout(() => {
+    console.log(`Requests still open after ${SHUTDOWN_TIMEOUT_MS / 1000}s, shutting down anyway`);
+    exitAfterSavingAnalytics();
+  }, SHUTDOWN_TIMEOUT_MS).unref();
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

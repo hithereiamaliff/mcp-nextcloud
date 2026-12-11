@@ -486,8 +486,8 @@ export MCP_API_KEY=your-secret-api-key  # Required for self-hosted /mcp auth and
 export KEY_SERVICE_URL=https://mcpkeys.techmavie.digital/internal/resolve  # Optional: enables key service mode
 export KEY_SERVICE_TOKEN=your-key-service-bearer-token                      # Optional: enables key service mode
 
-# Using Docker
-docker compose up -d --build
+# Using Docker (zero-downtime blue-green setup, see below)
+bash deploy/deploy.sh
 
 # Or run directly
 npm run build
@@ -514,10 +514,11 @@ npm run start:http
    - Users obtain and manage those keys at `https://mcpkeys.techmavie.digital`.
    - The MCP server itself should keep using the resolver endpoint path, not the portal homepage.
    - Set `ENABLE_SMITHERY_ENDPOINT=true` only if you want to publish the dedicated Smithery direct-credentials endpoint.
-3. Start the container:
+3. Start the server:
    ```bash
-   docker compose up -d --build
+   bash deploy/deploy.sh
    ```
+   This builds the app and starts it behind a small proxy on port 8085. Run the same command to deploy updates (see [Zero-downtime deploys](#zero-downtime-deploys)).
 4. Add the reverse proxy config from [deploy/nginx-mcp.conf](deploy/nginx-mcp.conf) to your nginx server block.
 5. Validate and reload nginx:
    ```bash
@@ -526,8 +527,28 @@ npm run start:http
    ```
 6. Verify the server:
    ```bash
-   curl http://127.0.0.1:8080/health
+   curl http://127.0.0.1:8085/health
    ```
+   The response's `color` field shows which copy of the app (`blue` or `green`) is serving.
+
+#### Zero-downtime deploys
+
+`docker-compose.yml` runs two copies of the app, `app-blue` and `app-green`, behind a small nginx proxy on port 8085. Only one copy serves traffic at a time. `deploy/deploy.sh`:
+
+1. builds the new version and starts it in the idle copy, while the live copy keeps serving
+2. waits until the new copy is healthy
+3. switches the proxy to it with a graceful nginx reload, so open requests finish
+4. checks that requests now reach the new copy
+5. stops the old copy, which finishes its in-flight requests (for up to 60 seconds) before exiting
+
+If a step fails, the deploy stops and traffic stays on (or goes back to) the old copy.
+
+The GitHub Actions workflow in `.github/workflows/deploy-vps.yml` runs this script on the VPS after every push to `master`.
+
+Notes:
+- The first run on a server that used the earlier single-container setup replaces the `mcp-nextcloud` container with the proxy. Requests pause for about a second, once.
+- The deploy script never restarts the proxy. After changing the `proxy` service in `docker-compose.yml`, apply it with `docker compose up -d proxy`, which pauses requests for about a second. Changes to `deploy/proxy/mcp.conf` are picked up by the next deploy without a pause.
+- Both copies share the analytics file. Analytics are saved every 30 seconds, so a deploy loses at most a few seconds of request counts.
 
 > **Important:** The HTTP server does NOT use `NEXTCLOUD_*` environment variables. In self-hosted mode, each client must provide Nextcloud credentials via request headers. In key-service mode, clients send only `api_key=usr_...`.
 
@@ -763,7 +784,9 @@ If the hosted connector still fails, use this order:
 │   ├── tools/            # Tool implementations
 │   └── utils/            # Utility functions
 ├── deploy/
-│   └── nginx-mcp.conf    # Nginx reverse proxy config
+│   ├── deploy.sh         # Zero-downtime (blue-green) deploy script
+│   ├── proxy/            # Config of the proxy in front of the blue and green app copies
+│   └── nginx-mcp.conf    # Nginx reverse proxy config for the host
 ├── .github/
 │   └── workflows/
 │       └── deploy-vps.yml # GitHub Actions auto-deploy
