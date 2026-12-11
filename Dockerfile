@@ -24,7 +24,10 @@ RUN npm prune --production
 # Create non-root user for security
 RUN addgroup -g 1001 -S nodejs && \
     adduser -S mcp -u 1001
-RUN chown -R mcp:nodejs /app
+# /app/data holds analytics.json in a Docker volume. Creating it here, owned by
+# mcp, makes Docker give new (or empty) volumes the same owner, so the app can
+# save analytics.
+RUN mkdir -p /app/data && chown -R mcp:nodejs /app
 USER mcp
 
 # Expose port for HTTP server

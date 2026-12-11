@@ -1,0 +1,3 @@
+# backend.conf is written on the server by deploy/deploy.sh and names the live color.
+*
+!.gitignore

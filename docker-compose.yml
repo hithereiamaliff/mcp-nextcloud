@@ -1,40 +1,84 @@
 # Nextcloud MCP Server - Docker Compose
 # For self-hosting on VPS at mcp.techmavie.digital/nextcloud
+#
+# Zero-downtime (blue-green) setup. Start and update it with: bash deploy/deploy.sh
+#
+#   proxy      nginx on host port 8085, where the host's nginx sends traffic.
+#              It forwards requests to the live app color (deploy/proxy/).
+#   app-blue   Two copies of the app. A deploy starts the new version in the
+#   app-green  idle color, switches the proxy to it once it is healthy, then
+#              stops the old color after its in-flight requests finish.
+
+x-logging: &logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app-environment: &app-environment
+  PORT: "8080"
+  HOST: "0.0.0.0"
+  NODE_ENV: production
+  ANALYTICS_FILE: /app/data/analytics.json
+  MCP_API_KEY: ${MCP_API_KEY:-}
+  KEY_SERVICE_URL: ${KEY_SERVICE_URL:-}
+  KEY_SERVICE_TOKEN: ${KEY_SERVICE_TOKEN:-}
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://smithery.ai,https://claude.ai}
+  MCP_TRACE_HTTP: ${MCP_TRACE_HTTP:-false}
+  ENABLE_MCP_DIAGNOSTICS: ${ENABLE_MCP_DIAGNOSTICS:-false}
+  ENABLE_SMITHERY_ENDPOINT: ${ENABLE_SMITHERY_ENDPOINT:-false}
+
+x-app: &app
+  build: .
+  restart: unless-stopped
+  volumes:
+    - analytics-data:/app/data
+  healthcheck:
+    test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 10s
+  # The app finishes in-flight requests for up to 60 s when stopped.
+  stop_grace_period: 75s
+  networks:
+    - mcp-network
+  logging: *logging
 
 services:
-  mcp-nextcloud:
-    build: .
-    container_name: mcp-nextcloud
+  proxy:
+    image: nginx:stable-alpine
+    container_name: mcp-nextcloud-proxy
     restart: unless-stopped
     ports:
       - "8085:8080"
-    environment:
-      - PORT=8080
-      - HOST=0.0.0.0
-      - NODE_ENV=production
-      - ANALYTICS_FILE=/app/data/analytics.json
-      - MCP_API_KEY=${MCP_API_KEY:-}
-      - KEY_SERVICE_URL=${KEY_SERVICE_URL:-}
-      - KEY_SERVICE_TOKEN=${KEY_SERVICE_TOKEN:-}
-      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-https://smithery.ai,https://claude.ai}
-      - MCP_TRACE_HTTP=${MCP_TRACE_HTTP:-false}
-      - ENABLE_MCP_DIAGNOSTICS=${ENABLE_MCP_DIAGNOSTICS:-false}
-      - ENABLE_SMITHERY_ENDPOINT=${ENABLE_SMITHERY_ENDPOINT:-false}
     volumes:
-      - analytics-data:/app/data
+      # A directory mount, so config changes from git pull and the live-color
+      # file written by deploy.sh are seen by nginx on reload.
+      - ./deploy/proxy:/etc/nginx/conf.d:ro
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8080/proxy-health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 10s
     networks:
       - mcp-network
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *logging
+
+  app-blue:
+    <<: *app
+    container_name: mcp-nextcloud-blue
+    environment:
+      <<: *app-environment
+      DEPLOY_COLOR: blue
+
+  app-green:
+    <<: *app
+    container_name: mcp-nextcloud-green
+    environment:
+      <<: *app-environment
+      DEPLOY_COLOR: green
 
 networks:
   mcp-network:
