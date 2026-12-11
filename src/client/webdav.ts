@@ -1,5 +1,5 @@
 import { BaseNextcloudClient } from './base.js';
-import { encodeFilePath, encodeSegment, filePathFromHref } from '../utils/webdav-path.js';
+import { encodeFilePath, filePathFromHref } from '../utils/dav-path.js';
 
 export class WebDAVClient extends BaseNextcloudClient {
   public async listDirectory(path: string): Promise<any> {
@@ -165,7 +165,6 @@ export class WebDAVClient extends BaseNextcloudClient {
    * characters throws an InvalidPathError before any request is sent.
    */
   private fileUrl(path: string): string {
-    const user = encodeSegment(this.username, 'Nextcloud username');
-    return `/remote.php/dav/files/${user}/${encodeFilePath(path)}`;
+    return `/remote.php/dav/files/${encodeURIComponent(this.username)}/${encodeFilePath(path)}`;
   }
 }

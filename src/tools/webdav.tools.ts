@@ -5,7 +5,7 @@ import { WebDAVClient } from '../client/webdav.js';
 import { prefixToolName } from '../utils/tool-naming.js';
 import { SearchEngine } from '../utils/search-engine.js';
 import { SearchScope } from '../models/webdav-search.js';
-import { normalizeFilePath } from '../utils/webdav-path.js';
+import { normalizeFilePath } from '../utils/dav-path.js';
 
 /**
  * Register WebDAV tools with the MCP server

@@ -2,7 +2,7 @@ import { FileIndexer } from './file-indexer.js';
 import { ContentExtractor, ContentAnalyzer } from './content-extractor.js';
 import { WebDAVClient } from '../client/webdav.js';
 import { getClient } from './client-manager.js';
-import { filePathFromHref, normalizeFilePath } from './webdav-path.js';
+import { filePathFromHref, normalizeFilePath } from './dav-path.js';
 import {
   SearchOptions,
   SearchResult,
