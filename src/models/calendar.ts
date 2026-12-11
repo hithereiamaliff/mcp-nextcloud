@@ -10,6 +10,8 @@ export interface Calendar {
 
 export interface Event {
   id: string;
+  /** The iCalendar UID, which stays the same when the event is updated. */
+  uid?: string;
   summary?: string;
   description?: string;
   dtstart?: string;

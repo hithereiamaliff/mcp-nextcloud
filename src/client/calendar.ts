@@ -1,6 +1,21 @@
+import type { AxiosRequestConfig, AxiosResponse } from 'axios';
+import {
+  CalendarError,
+  EventObject,
+  applyEventChanges,
+  etagFrom,
+  parseEventChanges,
+  parseEventObject,
+  readEvent,
+  readEventFromIcs,
+  requestFailed,
+} from './calendar-event.js';
 import { BaseNextcloudClient } from './base.js';
 import { Calendar, Event } from '../models/calendar.js';
 import { XMLParser } from 'fast-xml-parser';
+import { assertSafeId, davSegment } from '../utils/dav-path.js';
+
+const REQUEST_TIMEOUT_MS = 60_000;
 
 export class CalendarClient extends BaseNextcloudClient {
   private xmlParser = new XMLParser({
@@ -8,6 +23,20 @@ export class CalendarClient extends BaseNextcloudClient {
     attributeNamePrefix: "@_",
     allowBooleanAttributes: true,
   });
+
+  // Every URL is built here, so that ids from the model are validated and encoded and can
+  // never address anything outside the user's calendars.
+  private calendarHomePath(): string {
+    return `/remote.php/dav/calendars/${encodeURIComponent(this.username)}/`;
+  }
+
+  private calendarPath(calendarId: string): string {
+    return `${this.calendarHomePath()}${davSegment(calendarId, 'calendarId')}/`;
+  }
+
+  private eventPath(calendarId: string, eventId: string): string {
+    return `${this.calendarPath(calendarId)}${davSegment(eventId, 'eventId')}`;
+  }
 
   public async listCalendars(): Promise<Calendar[]> {
     const propfindXml = `<?xml version="1.0" encoding="utf-8" ?>
@@ -126,37 +155,32 @@ export class CalendarClient extends BaseNextcloudClient {
     calendarId: string,
     eventId: string
   ): Promise<Event> {
-    const response = await this.makeWebDAVRequest({
-      method: 'GET',
-      url: `/remote.php/dav/calendars/{username}/${calendarId}/${eventId}`,
-    });
-
-    const event = this.parseICalendar(response);
-    return { ...event, id: eventId, calendarId };
+    const calendar = assertSafeId(calendarId, 'calendarId');
+    const id = assertSafeId(eventId, 'eventId');
+    const { object, etag } = await this.fetchEvent(calendar, id);
+    return { id, calendarId: calendar, ...(etag ? { etag } : {}), ...readEvent(object) };
   }
 
+  /**
+   * Changes the given fields of an event and keeps everything else. The event is read from the
+   * server, changed in place and written back with If-Match, so a change made by someone else
+   * in the meantime makes the update fail instead of being overwritten.
+   */
   public async updateEvent(
     calendarId: string,
     eventId: string,
     event: Partial<Event>
   ): Promise<Event> {
-    // Create iCalendar content
-    const icalendar = this.createICalendar(event);
+    const calendar = assertSafeId(calendarId, 'calendarId');
+    const id = assertSafeId(eventId, 'eventId');
+    const changes = parseEventChanges(event);
 
-    await this.makeWebDAVRequest({
-      method: 'PUT',
-      url: `/remote.php/dav/calendars/{username}/${calendarId}/${eventId}`,
-      data: icalendar,
-      headers: {
-        'Content-Type': 'text/calendar; charset=utf-8',
-      },
-    });
-
-    return {
-      id: eventId,
-      calendarId,
-      ...event,
-    };
+    const stored = await this.fetchEvent(calendar, id);
+    let etag = stored.etag;
+    if (applyEventChanges(stored.object, changes, `event "${id}" in calendar "${calendar}"`)) {
+      etag = await this.saveEvent(calendar, id, stored.object, stored.etag);
+    }
+    return { id, calendarId: calendar, ...(etag ? { etag } : {}), ...readEvent(stored.object) };
   }
 
   public async deleteEvent(
@@ -167,6 +191,75 @@ export class CalendarClient extends BaseNextcloudClient {
       method: 'DELETE',
       url: `/remote.php/dav/calendars/{username}/${calendarId}/${eventId}`,
     });
+  }
+
+  /** Reads a calendar object together with its ETag. */
+  private async fetchEvent(calendar: string, id: string): Promise<{ object: EventObject; etag?: string }> {
+    const response = await this.davRequest(
+      `read event "${id}" from calendar "${calendar}"`,
+      {
+        method: 'GET',
+        url: this.eventPath(calendar, id),
+        // Uncompressed, so that no proxy turns the ETag into a weak one that If-Match cannot use.
+        headers: { Accept: 'text/calendar', 'Accept-Encoding': 'identity' },
+      },
+      {
+        404:
+          `Event "${id}" in calendar "${calendar}" was not found (404). Use the ids exactly as ` +
+          'nextcloud_calendar_list_calendars and nextcloud_calendar_list_events return them.',
+      }
+    );
+    return {
+      object: parseEventObject(response.data, `event "${id}" in calendar "${calendar}"`),
+      etag: etagFrom(response.headers.etag),
+    };
+  }
+
+  /** Writes a changed calendar object back, only if it is still the version with `etag`. Returns the new ETag. */
+  private async saveEvent(calendar: string, id: string, object: EventObject, etag?: string): Promise<string | undefined> {
+    const headers: Record<string, string> = { 'Content-Type': 'text/calendar; charset=utf-8' };
+    if (etag) headers['If-Match'] = etag;
+
+    const response = await this.davRequest(
+      `save event "${id}" in calendar "${calendar}"`,
+      { method: 'PUT', url: this.eventPath(calendar, id), headers, data: `${object.calendar.toString()}\r\n` },
+      {
+        412:
+          `Event "${id}" in calendar "${calendar}" was changed on the server (by someone else or another app) ` +
+          'while it was being updated, so nothing was saved (412 Precondition Failed). Get the event again and ' +
+          'retry the update.',
+        403: `Nextcloud did not let this account change event "${id}" (403 Forbidden): calendar "${calendar}" is read-only for it.`,
+        // Nextcloud answers changes to a calendar that is shared read-only with 404.
+        404:
+          `Nextcloud did not let this account change event "${id}" (404 Not Found): calendar "${calendar}" is ` +
+          'probably shared with it read-only.',
+        400: `Nextcloud rejected the updated event "${id}" (400 Bad Request).`,
+        415: `Nextcloud rejected the updated event "${id}" as invalid iCalendar data (415 Unsupported Media Type).`,
+      }
+    );
+    return etagFrom(response.headers.etag);
+  }
+
+  /** Sends a CalDAV request and returns the whole response; anything but 2xx throws a CalendarError. */
+  private async davRequest(
+    action: string,
+    config: AxiosRequestConfig,
+    messages?: Partial<Record<number, string>>
+  ): Promise<AxiosResponse<string>> {
+    let response: AxiosResponse<string>;
+    try {
+      response = await this.client.request<string>({
+        timeout: REQUEST_TIMEOUT_MS,
+        ...config,
+        responseType: 'text',
+        transformResponse: [(data: unknown) => data],
+        validateStatus: () => true,
+      });
+    } catch (error) {
+      throw new CalendarError(`Could not reach Nextcloud to ${action}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (response.status >= 200 && response.status < 300) return response;
+    throw requestFailed(action, response, messages);
   }
 
   private parseCalendarsResponse(xmlResponse: string): Calendar[] {
@@ -321,42 +414,9 @@ export class CalendarClient extends BaseNextcloudClient {
     }
   }
 
+  /** Reads the event fields with ical.js, which unfolds long lines and unescapes text. */
   private parseICalendar(icalData: string): Partial<Event> {
-    const event: Partial<Event> = {};
-    const lines = icalData.split(/\r?\n/);
-
-    for (const line of lines) {
-      const [property, value] = line.split(':');
-      if (!property || !value) continue;
-
-      const propName = property.split(';')[0];
-
-      switch (propName) {
-        case 'SUMMARY':
-          event.summary = value;
-          break;
-        case 'DESCRIPTION':
-          event.description = value;
-          break;
-        case 'DTSTART':
-          event.dtstart = value;
-          break;
-        case 'DTEND':
-          event.dtend = value;
-          break;
-        case 'LOCATION':
-          event.location = value;
-          break;
-        case 'STATUS':
-          event.status = value;
-          break;
-        case 'PRIORITY':
-          event.priority = parseInt(value) || 0;
-          break;
-      }
-    }
-
-    return event;
+    return readEventFromIcs(icalData);
   }
 
   private createICalendar(event: Partial<Event>): string {
